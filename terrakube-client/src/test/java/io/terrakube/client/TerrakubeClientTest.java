@@ -13,6 +13,9 @@ import io.terrakube.client.model.graphql.GraphQLResponse;
 import io.terrakube.client.model.graphql.queries.search.module.SearchOrganizationModuleResponse;
 import io.terrakube.client.model.graphql.queries.search.organization.SearchOrganizationResponse;
 import io.terrakube.client.model.graphql.queries.search.provider.SearchOrganizationProviderResponse;
+import io.terrakube.client.model.internal.BinaryCacheStatusResponse;
+import io.terrakube.client.model.internal.PresignedUrlResponse;
+import io.terrakube.client.model.internal.TokenRefreshResponse;
 import io.terrakube.client.model.organization.Organization;
 import io.terrakube.client.model.organization.job.Job;
 import io.terrakube.client.model.organization.job.JobAttributes;
@@ -988,5 +991,115 @@ class TerrakubeClientTest {
         assertEquals("1", response.getData().getAttributes().getStepNumber());
         assertEquals("Plan", response.getData().getAttributes().getName());
         assertEquals("running", response.getData().getAttributes().getStatus());
+    }
+
+    // ──────────────────────────────── Internal API Endpoints ────────────────────────────────
+
+    @Test
+    void refreshExecutorToken_returnsTokenAndExpiry() {
+        stubFor(post(urlPathEqualTo("/api/v1/internal/tokens/refresh"))
+                .willReturn(okJson("{\"token\":\"refreshed-jwt\",\"expiresAtEpochSeconds\":1800000000}")));
+
+        TokenRefreshResponse response = client.refreshExecutorToken();
+
+        assertNotNull(response);
+        assertEquals("refreshed-jwt", response.getToken());
+        assertEquals(1800000000L, response.getExpiresAtEpochSeconds());
+        verify(postRequestedFor(urlPathEqualTo("/api/v1/internal/tokens/refresh")));
+    }
+
+    @Test
+    void requestArtifactUploadUrl_returnsPresignedUrlResponse() {
+        stubFor(post(urlPathEqualTo("/api/v1/internal/storage/organization/org-1/workspace/ws-1/job/42/artifacts/upload-url"))
+                .willReturn(okJson(
+                        "{\"url\":\"https://storage.example.com/upload?sig=abc\","
+                        + "\"method\":\"PUT\","
+                        + "\"headers\":{\"x-ms-blob-type\":\"BlockBlob\"},"
+                        + "\"expiresAtEpochSeconds\":1800000300,"
+                        + "\"fallbackApiPath\":\"/api/v1/internal/storage/organization/org-1/workspace/ws-1/job/42/artifacts/content\","
+                        + "\"sha256\":\"deadbeef\"}"
+                )));
+
+        PresignedUrlResponse response = client.requestArtifactUploadUrl("org-1", "ws-1", "42");
+
+        assertNotNull(response);
+        assertEquals("https://storage.example.com/upload?sig=abc", response.getUrl());
+        assertEquals("PUT", response.getMethod());
+        assertNotNull(response.getHeaders());
+        assertEquals("BlockBlob", response.getHeaders().get("x-ms-blob-type"));
+        assertEquals(1800000300L, response.getExpiresAtEpochSeconds());
+        assertEquals("/api/v1/internal/storage/organization/org-1/workspace/ws-1/job/42/artifacts/content",
+                response.getFallbackApiPath());
+        assertEquals("deadbeef", response.getSha256());
+    }
+
+    @Test
+    void requestArtifactDownloadUrl_returnsPresignedUrlResponse() {
+        stubFor(get(urlPathEqualTo("/api/v1/internal/storage/organization/org-1/workspace/ws-1/job/42/artifacts/download-url"))
+                .willReturn(okJson(
+                        "{\"url\":\"https://storage.example.com/download?sig=xyz\","
+                        + "\"method\":\"GET\","
+                        + "\"headers\":{},"
+                        + "\"expiresAtEpochSeconds\":1800000600,"
+                        + "\"fallbackApiPath\":\"/api/v1/internal/storage/organization/org-1/workspace/ws-1/job/42/artifacts/content\"}"
+                )));
+
+        PresignedUrlResponse response = client.requestArtifactDownloadUrl("org-1", "ws-1", "42");
+
+        assertNotNull(response);
+        assertEquals("https://storage.example.com/download?sig=xyz", response.getUrl());
+        assertEquals("GET", response.getMethod());
+        assertNotNull(response.getHeaders());
+        assertTrue(response.getHeaders().isEmpty());
+        assertEquals(1800000600L, response.getExpiresAtEpochSeconds());
+        assertEquals("/api/v1/internal/storage/organization/org-1/workspace/ws-1/job/42/artifacts/content",
+                response.getFallbackApiPath());
+    }
+
+    @Test
+    void deleteJobArtifacts_issuesDeleteRequest() {
+        stubFor(delete(urlPathEqualTo("/api/v1/internal/storage/organization/org-1/workspace/ws-1/job/42/artifacts"))
+                .willReturn(noContent()));
+
+        client.deleteJobArtifacts("org-1", "ws-1", "42");
+
+        verify(deleteRequestedFor(urlPathEqualTo("/api/v1/internal/storage/organization/org-1/workspace/ws-1/job/42/artifacts")));
+    }
+
+    @Test
+    void ensureBinary_returnsReadyDownloadingAndFailedStatuses() {
+        stubFor(get(urlPathEqualTo("/api/v1/internal/binaries/terraform/1.10.0/linux/amd64"))
+                .willReturn(okJson(
+                        "{\"status\":\"READY\","
+                        + "\"downloadUrl\":\"https://storage.example.com/terraform.zip?sig=1\","
+                        + "\"sha256\":\"abc123\","
+                        + "\"fallbackApiPath\":\"/api/v1/internal/binaries/terraform/1.10.0/linux/amd64/content\"}"
+                )));
+
+        BinaryCacheStatusResponse ready = client.ensureBinary("terraform", "1.10.0", "linux", "amd64");
+        assertNotNull(ready);
+        assertEquals("READY", ready.getStatus());
+        assertEquals("https://storage.example.com/terraform.zip?sig=1", ready.getDownloadUrl());
+        assertEquals("abc123", ready.getSha256());
+        assertEquals("/api/v1/internal/binaries/terraform/1.10.0/linux/amd64/content", ready.getFallbackApiPath());
+
+        stubFor(get(urlPathEqualTo("/api/v1/internal/binaries/tofu/1.8.0/linux/arm64"))
+                .willReturn(aResponse()
+                        .withStatus(202)
+                        .withHeader("Content-Type", "application/json")
+                        .withBody("{\"status\":\"DOWNLOADING\",\"retryAfterSeconds\":5}")));
+
+        BinaryCacheStatusResponse downloading = client.ensureBinary("tofu", "1.8.0", "linux", "arm64");
+        assertNotNull(downloading);
+        assertEquals("DOWNLOADING", downloading.getStatus());
+        assertEquals(Integer.valueOf(5), downloading.getRetryAfterSeconds());
+
+        stubFor(get(urlPathEqualTo("/api/v1/internal/binaries/opa/0.99.9/linux/amd64"))
+                .willReturn(okJson("{\"status\":\"FAILED\",\"error\":\"upstream 404\"}")));
+
+        BinaryCacheStatusResponse failed = client.ensureBinary("opa", "0.99.9", "linux", "amd64");
+        assertNotNull(failed);
+        assertEquals("FAILED", failed.getStatus());
+        assertEquals("upstream 404", failed.getError());
     }
 }
