@@ -449,6 +449,28 @@ class TerrakubeClientTest {
         verify(postRequestedFor(urlPathEqualTo("/logs/job-1/setup-consumer-groups")));
     }
 
+    @Test
+    void refreshExecutorHeartbeat_sendsPostToHeartbeatEndpoint() {
+        stubFor(post(urlPathEqualTo("/logs/42/heartbeat"))
+                .willReturn(noContent()));
+
+        assertDoesNotThrow(() -> client.refreshExecutorHeartbeat("42"));
+
+        verify(postRequestedFor(urlPathEqualTo("/logs/42/heartbeat"))
+                .withHeader("Content-Type", containing("application/vnd.api+json")));
+    }
+
+    @Test
+    void deleteExecutorHeartbeat_sendsDeleteToHeartbeatEndpoint() {
+        stubFor(delete(urlPathEqualTo("/logs/42/heartbeat"))
+                .willReturn(noContent()));
+
+        assertDoesNotThrow(() -> client.deleteExecutorHeartbeat("42"));
+
+        verify(deleteRequestedFor(urlPathEqualTo("/logs/42/heartbeat"))
+                .withHeader("Content-Type", containing("application/vnd.api+json")));
+    }
+
     // ──────────────────────────────── History ────────────────────────────────
 
     @Test
