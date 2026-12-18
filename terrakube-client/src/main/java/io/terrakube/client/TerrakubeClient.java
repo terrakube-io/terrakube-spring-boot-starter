@@ -132,14 +132,6 @@ public interface TerrakubeClient {
     @Headers("Content-Type: application/vnd.api+json")
     void appendLogs(LogsRequest logRequests);
 
-    @RequestLine("POST /logs/{jobId}/heartbeat")
-    @Headers("Content-Type: application/vnd.api+json")
-    void refreshExecutorHeartbeat(@Param("jobId") String jobId);
-
-    @RequestLine("DELETE /logs/{jobId}/heartbeat")
-    @Headers("Content-Type: application/vnd.api+json")
-    void deleteExecutorHeartbeat(@Param("jobId") String jobId);
-
     @RequestLine("POST /graphql/api/v1")
     @Headers("Content-Type: application/json")
     GraphQLResponse<SearchOrganizationResponse> searchOrganization(GraphQLRequest request);
