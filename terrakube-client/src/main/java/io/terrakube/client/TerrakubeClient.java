@@ -10,6 +10,9 @@ import io.terrakube.client.model.graphql.GraphQLResponse;
 import io.terrakube.client.model.graphql.queries.search.module.SearchOrganizationModuleResponse;
 import io.terrakube.client.model.graphql.queries.search.organization.SearchOrganizationResponse;
 import io.terrakube.client.model.graphql.queries.search.provider.SearchOrganizationProviderResponse;
+import io.terrakube.client.model.internal.BinaryCacheStatusResponse;
+import io.terrakube.client.model.internal.PresignedUrlResponse;
+import io.terrakube.client.model.internal.TokenRefreshResponse;
 import io.terrakube.client.model.organization.Organization;
 import io.terrakube.client.model.organization.job.Job;
 import io.terrakube.client.model.organization.job.JobRequest;
@@ -177,5 +180,37 @@ public interface TerrakubeClient {
             @Param("organizationId") String organizationId,
             @Param("jobId") String jobId,
             @Param("stepId") String stepId
+    );
+
+    @RequestLine("POST /api/v1/internal/tokens/refresh")
+    TokenRefreshResponse refreshExecutorToken();
+
+    @RequestLine("POST /api/v1/internal/storage/organization/{organizationId}/workspace/{workspaceId}/job/{jobId}/artifacts/upload-url")
+    PresignedUrlResponse requestArtifactUploadUrl(
+            @Param("organizationId") String organizationId,
+            @Param("workspaceId") String workspaceId,
+            @Param("jobId") String jobId
+    );
+
+    @RequestLine("GET /api/v1/internal/storage/organization/{organizationId}/workspace/{workspaceId}/job/{jobId}/artifacts/download-url")
+    PresignedUrlResponse requestArtifactDownloadUrl(
+            @Param("organizationId") String organizationId,
+            @Param("workspaceId") String workspaceId,
+            @Param("jobId") String jobId
+    );
+
+    @RequestLine("DELETE /api/v1/internal/storage/organization/{organizationId}/workspace/{workspaceId}/job/{jobId}/artifacts")
+    void deleteJobArtifacts(
+            @Param("organizationId") String organizationId,
+            @Param("workspaceId") String workspaceId,
+            @Param("jobId") String jobId
+    );
+
+    @RequestLine("GET /api/v1/internal/binaries/{tool}/{version}/{os}/{arch}")
+    BinaryCacheStatusResponse ensureBinary(
+            @Param("tool") String tool,
+            @Param("version") String version,
+            @Param("os") String os,
+            @Param("arch") String arch
     );
 }
