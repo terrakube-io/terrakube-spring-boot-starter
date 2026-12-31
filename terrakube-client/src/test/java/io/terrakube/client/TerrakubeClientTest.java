@@ -1,5 +1,6 @@
 package io.terrakube.client;
 
+import com.fasterxml.jackson.databind.ObjectMapper;
 import com.github.tomakehurst.wiremock.junit5.WireMockRuntimeInfo;
 import com.github.tomakehurst.wiremock.junit5.WireMockTest;
 import feign.Feign;
@@ -17,6 +18,8 @@ import io.terrakube.client.model.internal.BinaryCacheStatusResponse;
 import io.terrakube.client.model.internal.PresignedUrlResponse;
 import io.terrakube.client.model.internal.TokenRefreshResponse;
 import io.terrakube.client.model.organization.Organization;
+import io.terrakube.client.model.organization.collection.reference.CollectionReference;
+import io.terrakube.client.model.organization.collection.reference.CollectionReferenceRequest;
 import io.terrakube.client.model.organization.job.Job;
 import io.terrakube.client.model.organization.job.JobAttributes;
 import io.terrakube.client.model.organization.job.JobRequest;
@@ -28,6 +31,8 @@ import io.terrakube.client.model.organization.module.Module;
 import io.terrakube.client.model.organization.module.ModuleAttributes;
 import io.terrakube.client.model.organization.module.ModuleRequest;
 import io.terrakube.client.model.organization.module.version.ModuleVersion;
+import io.terrakube.client.model.organization.project.Project;
+import io.terrakube.client.model.organization.project.tag.ProjectTag;
 import io.terrakube.client.model.organization.provider.version.Version;
 import io.terrakube.client.model.organization.provider.version.implementation.Implementation;
 import io.terrakube.client.model.organization.ssh.Ssh;
@@ -135,6 +140,270 @@ class TerrakubeClientTest {
 
         assertNotNull(response.getData());
         assertEquals("org-3", response.getData().get(0).getId());
+    }
+
+    // Projects and collection references
+
+    @Test
+    void getProjects_keepsTheLegacyListRequestUnpaged() {
+        stubFor(get(urlEqualTo("/api/v1/organization/org-1/project"))
+                .willReturn(okJson("{\"data\":[{\"type\":\"project\",\"id\":\"project-1\","
+                        + "\"attributes\":{\"name\":\"payments\"}}]}")));
+
+        Project project = client.getProjects("org-1").getData().get(0);
+        assertEquals("payments", project.getAttributes().getName());
+        assertNull(project.getAttributes().getOwnerTeam());
+    }
+
+    @Test
+    void getProjectPage_requestsOneOrderedPageInTheOrganization() {
+        stubFor(get(urlPathEqualTo("/api/v1/organization/org-1/project"))
+                .withQueryParam("sort", equalTo("id"))
+                .withQueryParam("page[number]", equalTo("2"))
+                .withQueryParam("page[size]", equalTo("10"))
+                .willReturn(okJson("{\"data\":[{\"type\":\"project\",\"id\":\"project-1\","
+                        + "\"attributes\":{\"name\":\"payments\",\"ownerTeam\":\"platform\"}}]}")));
+
+        List<Project> projects = client.getProjectPage("org-1", 2, 10).getData();
+        assertEquals(1, projects.size());
+        assertEquals("payments", projects.get(0).getAttributes().getName());
+        assertEquals("platform", projects.get(0).getAttributes().getOwnerTeam());
+    }
+
+    @Test
+    void getProjectTags_readsTagIdsAndOptionalValuesWithoutPagination() {
+        stubFor(get(urlEqualTo("/api/v1/organization/org-1/project/project-1/projectTag"))
+                .willReturn(okJson("{\"data\":[{\"type\":\"project_tag\",\"id\":\"link-1\","
+                        + "\"attributes\":{\"tagId\":\"tag-1\",\"value\":\"payments\"}},"
+                        + "{\"type\":\"project_tag\",\"id\":\"link-2\","
+                        + "\"attributes\":{\"tagId\":\"tag-2\",\"value\":null}}]}")));
+
+        List<ProjectTag> tags = client.getProjectTags("org-1", "project-1").getData();
+        assertEquals(2, tags.size());
+        assertEquals("link-1", tags.get(0).getId());
+        assertEquals("tag-1", tags.get(0).getAttributes().getTagId());
+        assertEquals("payments", tags.get(0).getAttributes().getValue());
+        assertNull(tags.get(1).getAttributes().getValue());
+    }
+
+    @Test
+    void organizationDefaults_keepTheApiFieldNameAndManagedInCodeSettings() {
+        stubFor(get(urlPathEqualTo("/api/v1/organization"))
+                .willReturn(okJson("{\"data\":[{\"type\":\"organization\",\"id\":\"org-1\","
+                        + "\"attributes\":{\"default_project_id\":\"project-1\",\"projectLandingTab\":\"workspaces\","
+                        + "\"executionMode\":\"remote\",\"managedInCodeMode\":\"readonly\","
+                        + "\"managedInCodeRepository\":\"https://example.org/settings\"},"
+                        + "\"relationships\":{\"defaultAgent\":{\"data\":{\"type\":\"agent\",\"id\":\"agent-1\"}}}}]}")));
+
+        Organization org = client.getAllOrganizations().getData().get(0);
+        assertEquals("project-1", org.getAttributes().getDefaultProjectId());
+        assertEquals("workspaces", org.getAttributes().getProjectLandingTab());
+        assertEquals("remote", org.getAttributes().getExecutionMode());
+        assertEquals("readonly", org.getAttributes().getManagedInCodeMode());
+        assertEquals("https://example.org/settings", org.getAttributes().getManagedInCodeRepository());
+        assertEquals("agent-1", org.getRelationships().getDefaultAgent().getData().getId());
+        var attributes = new ObjectMapper().valueToTree(org).get("attributes");
+        assertEquals("project-1", attributes.get("default_project_id").asText());
+        assertFalse(attributes.has("defaultProjectId"));
+    }
+
+    @Test
+    void workspaceProject_readsInheritanceAndPreservesZeroDriftCounts() throws Exception {
+        stubFor(get(urlEqualTo("/api/v1/organization/org-1/workspace/ws-1"))
+                .willReturn(okJson("{\"data\":{\"type\":\"workspace\",\"id\":\"ws-1\","
+                        + "\"attributes\":{\"inheritExecutionMode\":true,\"inheritAgent\":false,"
+                        + "\"effectiveExecutionMode\":\"remote\",\"effectiveAgentId\":\"agent-1\","
+                        + "\"projectRemoteState\":false,\"driftStatus\":\"drifted\",\"driftDetectionEnabled\":true,"
+                        + "\"driftAutoPaused\":false,\"driftJobId\":42,\"driftAdd\":0,\"driftChange\":3,\"driftDestroy\":null},"
+                        + "\"relationships\":{\"project\":{\"data\":{\"type\":\"project\",\"id\":\"project-1\"}},"
+                        + "\"agent\":{\"data\":{\"type\":\"agent\",\"id\":\"agent-1\"}}}}}")));
+
+        Workspace workspace = client.getWorkspaceById("org-1", "ws-1").getData();
+        assertEquals("project-1", workspace.getRelationships().getProject().getData().getId());
+        assertEquals("agent-1", workspace.getRelationships().getAgent().getData().getId());
+        ObjectMapper mapper = new ObjectMapper();
+        var attributes = mapper.readValue(mapper.writeValueAsBytes(workspace), Workspace.class).getAttributes();
+        assertEquals(Boolean.TRUE, attributes.getInheritExecutionMode());
+        assertEquals(Boolean.FALSE, attributes.getInheritAgent());
+        assertEquals("remote", attributes.getEffectiveExecutionMode());
+        assertEquals("agent-1", attributes.getEffectiveAgentId());
+        assertEquals(Boolean.FALSE, attributes.getProjectRemoteState());
+        assertEquals(Boolean.TRUE, attributes.getDriftDetectionEnabled());
+        assertEquals(Boolean.FALSE, attributes.getDriftAutoPaused());
+        assertEquals("drifted", attributes.getDriftStatus());
+        assertEquals(42, attributes.getDriftJobId());
+        assertEquals(0, attributes.getDriftAdd());
+        assertEquals(3, attributes.getDriftChange());
+        assertNull(attributes.getDriftDestroy());
+    }
+
+    @Test
+    void legacyReads_doNotIntroduceUnsetSettingsOrDriftCounters() throws Exception {
+        ObjectMapper mapper = new ObjectMapper();
+        Organization org = mapper.readValue("{\"attributes\":{\"name\":\"acme\"}}", Organization.class);
+        assertNull(org.getAttributes().getDefaultProjectId());
+        assertFalse(mapper.valueToTree(org).get("attributes").has("default_project_id"));
+        assertFalse(mapper.valueToTree(org).get("attributes").has("managedInCodeMode"));
+
+        Workspace workspace = mapper.readValue("{\"attributes\":{\"name\":\"ws\",\"driftStatus\":null},"
+                + "\"relationships\":{\"project\":{\"data\":null}}}", Workspace.class);
+        assertNull(workspace.getRelationships().getProject().getData());
+        assertNull(workspace.getRelationships().getAgent());
+        assertNull(workspace.getAttributes().getInheritAgent());
+        assertNull(workspace.getAttributes().getDriftAdd());
+        var document = mapper.valueToTree(workspace);
+        assertFalse(document.get("relationships").has("agent"));
+        assertFalse(document.get("attributes").has("inheritAgent"));
+        assertFalse(document.get("attributes").has("driftStatus"));
+        assertFalse(document.get("attributes").has("driftAdd"));
+    }
+
+    @Test
+    void projectDefaults_distinguishMissingAndExplicitFalse() {
+        String url = "/api/v1/organization/org-1/project/project-1";
+        stubFor(get(urlEqualTo(url)).willReturn(okJson(
+                "{\"data\":{\"id\":\"project-1\",\"type\":\"project\",\"attributes\":{\"name\":\"prod\"}}}")));
+
+        Project legacy = client.getProjectById("org-1", "project-1").getData();
+        assertEquals("prod", legacy.getAttributes().getName());
+        assertNull(legacy.getAttributes().getOwnerTeam());
+        assertNull(legacy.getAttributes().getInheritAgent());
+
+        stubFor(get(urlEqualTo(url)).willReturn(okJson(
+                "{\"data\":{\"id\":\"project-1\",\"type\":\"project\","
+                + "\"attributes\":{\"ownerTeam\":\"platform\",\"inheritAgent\":false,\"defaultExecutionMode\":\"remote\","
+                + "\"landingTab\":\"workspaces\",\"defaultTerraformVersion\":\"1.12.2\",\"defaultTemplate\":\"plan\"},"
+                + "\"relationships\":{\"defaultAgent\":{\"data\":{\"type\":\"agent\",\"id\":\"agent-1\"}}}}}")));
+
+        Project project = client.getProjectById("org-1", "project-1").getData();
+        assertEquals("platform", project.getAttributes().getOwnerTeam());
+        assertEquals(Boolean.FALSE, project.getAttributes().getInheritAgent());
+        assertEquals("remote", project.getAttributes().getDefaultExecutionMode());
+        assertEquals("workspaces", project.getAttributes().getLandingTab());
+        assertEquals("1.12.2", project.getAttributes().getDefaultTerraformVersion());
+        assertEquals("plan", project.getAttributes().getDefaultTemplate());
+        assertEquals("agent-1", project.getRelationships().getDefaultAgent().getData().getId());
+    }
+
+    @Test
+    void projectDefaults_omitUnsetAttributesAndPreserveExplicitAgentChoices() throws Exception {
+        ObjectMapper mapper = new ObjectMapper();
+        Project project = mapper.readValue("{\"type\":\"project\",\"id\":\"project-1\","
+                + "\"attributes\":{\"ownerTeam\":null,\"inheritAgent\":null},"
+                + "\"relationships\":{\"defaultAgent\":{\"data\":null}}}", Project.class);
+
+        assertNull(project.getAttributes().getOwnerTeam());
+        assertNull(project.getAttributes().getInheritAgent());
+        assertNull(project.getRelationships().getDefaultAgent().getData());
+        assertTrue(mapper.valueToTree(project).get("attributes").isEmpty());
+
+        for (Boolean inherit : List.of(true, false)) {
+            project.getAttributes().setInheritAgent(inherit);
+            Project copy = mapper.readValue(mapper.writeValueAsBytes(project), Project.class);
+            assertEquals(inherit, copy.getAttributes().getInheritAgent());
+            assertNull(copy.getRelationships().getDefaultAgent().getData());
+        }
+    }
+
+    @Test
+    void collectionReference_acceptsLegacyWorkspaceWithoutScope() {
+        stubFor(get(urlEqualTo("/api/v1/organization/org-1/collection/col-1/reference/ref-1"))
+                .willReturn(okJson("{\"data\":{\"id\":\"ref-1\",\"type\":\"reference\","
+                        + "\"attributes\":{\"description\":\"legacy\"},"
+                        + "\"relationships\":{\"workspace\":{\"data\":{\"type\":\"workspace\",\"id\":\"ws-1\"}}}}}")));
+
+        CollectionReference ref = client.getCollectionReferenceById("org-1", "col-1", "ref-1").getData();
+        assertNull(ref.getAttributes().getScope());
+        assertNull(ref.getRelationships().getProject());
+        assertEquals("ws-1", ref.getRelationships().getWorkspace().getData().getId());
+    }
+
+    @Test
+    void collectionReferences_includesAllThreeTargets() {
+        stubFor(get(urlEqualTo("/api/v1/organization/org-1/collection/col-1/reference"))
+                .willReturn(okJson("{\"data\":["
+                        + "{\"id\":\"ref-1\",\"type\":\"reference\",\"attributes\":{\"scope\":\"WORKSPACE\"},"
+                        + "\"relationships\":{\"workspace\":{\"data\":{\"type\":\"workspace\",\"id\":\"ws-1\"}}}},"
+                        + "{\"id\":\"ref-2\",\"type\":\"reference\",\"attributes\":{\"scope\":\"PROJECT\"},"
+                        + "\"relationships\":{\"project\":{\"data\":{\"type\":\"project\",\"id\":\"project-1\"}}}},"
+                        + "{\"id\":\"ref-3\",\"type\":\"reference\",\"attributes\":{\"scope\":\"ORGANIZATION\"},"
+                        + "\"relationships\":{\"project\":{\"data\":null},\"workspace\":{\"data\":null}}}]}")));
+
+        List<CollectionReference> references = client.getCollectionReferences("org-1", "col-1").getData();
+        assertEquals(3, references.size());
+        assertEquals("WORKSPACE", references.get(0).getAttributes().getScope());
+        assertEquals("ws-1", references.get(0).getRelationships().getWorkspace().getData().getId());
+        assertEquals("PROJECT", references.get(1).getAttributes().getScope());
+        assertEquals("project-1", references.get(1).getRelationships().getProject().getData().getId());
+        assertEquals("ORGANIZATION", references.get(2).getAttributes().getScope());
+        assertNull(references.get(2).getRelationships().getProject().getData());
+        assertNull(references.get(2).getRelationships().getWorkspace().getData());
+    }
+
+    @Test
+    void createCollectionReference_workspaceOmitsScopeOnLegacyServers() {
+        assertCreate(CollectionReferenceRequest.workspace("ws-1", "legacy"),
+                "{\"data\":{\"type\":\"reference\",\"attributes\":{\"description\":\"legacy\"},"
+                + "\"relationships\":{\"workspace\":{\"data\":{\"type\":\"workspace\",\"id\":\"ws-1\"}}}}}");
+    }
+
+    @Test
+    void createCollectionReference_workspaceWithoutDescriptionSendsNoOptionalFields() {
+        assertCreate(CollectionReferenceRequest.workspace("ws-1", null),
+                "{\"data\":{\"type\":\"reference\",\"attributes\":{},"
+                + "\"relationships\":{\"workspace\":{\"data\":{\"type\":\"workspace\",\"id\":\"ws-1\"}}}}}");
+    }
+
+    @Test
+    void createCollectionReference_projectSendsOnlyProjectTarget() {
+        assertCreate(CollectionReferenceRequest.project("project-1", null),
+                "{\"data\":{\"type\":\"reference\",\"attributes\":{\"scope\":\"PROJECT\"},"
+                + "\"relationships\":{\"project\":{\"data\":{\"type\":\"project\",\"id\":\"project-1\"}}}}}");
+    }
+
+    @Test
+    void createCollectionReference_organizationHasNoTarget() {
+        assertCreate(CollectionReferenceRequest.organization("shared"),
+                "{\"data\":{\"type\":\"reference\",\"attributes\":{\"scope\":\"ORGANIZATION\",\"description\":\"shared\"}}}");
+    }
+
+    private void assertCreate(CollectionReferenceRequest request, String body) {
+        stubFor(post(urlEqualTo("/api/v1/organization/org-1/collection/col-1/reference"))
+                .withHeader("Content-Type", equalTo("application/vnd.api+json"))
+                .withRequestBody(equalToJson(body))
+                .willReturn(aResponse().withStatus(201).withHeader("Content-Type", "application/vnd.api+json")
+                        .withBody("{\"data\":{\"type\":\"reference\",\"id\":\"ref-1\"}}")));
+
+        assertEquals("ref-1", client.createCollectionReference(request, "org-1", "col-1").getData().getId());
+    }
+
+    @Test
+    void collectionReference_rejectsMissingIds() {
+        assertThrows(IllegalArgumentException.class, () -> CollectionReferenceRequest.workspace(null, "legacy"));
+        assertThrows(IllegalArgumentException.class, () -> CollectionReferenceRequest.project(" ", "shared"));
+        assertThrows(IllegalArgumentException.class, () -> CollectionReferenceRequest.description("", "new"));
+        assertThrows(IllegalArgumentException.class, () -> CollectionReferenceRequest.description("ref-1", null));
+    }
+
+    @Test
+    void updateCollectionReference_clearsDescriptionWithoutResendingScopeOrRelationships() {
+        stubFor(patch(urlEqualTo("/api/v1/organization/org-1/collection/col-1/reference/ref-1"))
+                .withHeader("Content-Type", equalTo("application/vnd.api+json"))
+                .withRequestBody(equalToJson("{\"data\":{\"type\":\"reference\",\"id\":\"ref-1\","
+                        + "\"attributes\":{\"description\":\"\"}}}"))
+                .willReturn(noContent()));
+
+        client.updateCollectionReference(CollectionReferenceRequest.description("ref-1", ""), "org-1", "col-1", "ref-1");
+    }
+
+    @Test
+    void deleteCollectionReference_usesNestedPathAndPropagatesForbidden() {
+        String path = "/api/v1/organization/org-1/collection/col-1/reference/ref-1";
+        stubFor(delete(urlEqualTo(path)).willReturn(aResponse().withStatus(403)));
+
+        assertThrows(feign.FeignException.Forbidden.class,
+                () -> client.deleteCollectionReference("org-1", "col-1", "ref-1"));
+        verify(1, deleteRequestedFor(urlEqualTo(path)));
     }
 
     // ──────────────────────────────── Workspace ────────────────────────────────

@@ -14,6 +14,8 @@ import io.terrakube.client.model.internal.BinaryCacheStatusResponse;
 import io.terrakube.client.model.internal.PresignedUrlResponse;
 import io.terrakube.client.model.internal.TokenRefreshResponse;
 import io.terrakube.client.model.organization.Organization;
+import io.terrakube.client.model.organization.collection.reference.CollectionReference;
+import io.terrakube.client.model.organization.collection.reference.CollectionReferenceRequest;
 import io.terrakube.client.model.organization.job.Job;
 import io.terrakube.client.model.organization.job.JobRequest;
 import io.terrakube.client.model.organization.job.step.Step;
@@ -22,6 +24,8 @@ import io.terrakube.client.model.organization.job.LogsRequest;
 import io.terrakube.client.model.organization.module.Module;
 import io.terrakube.client.model.organization.module.ModuleRequest;
 import io.terrakube.client.model.organization.module.version.ModuleVersion;
+import io.terrakube.client.model.organization.project.Project;
+import io.terrakube.client.model.organization.project.tag.ProjectTag;
 import io.terrakube.client.model.organization.provider.version.Version;
 import io.terrakube.client.model.organization.provider.version.implementation.Implementation;
 import io.terrakube.client.model.organization.ssh.Ssh;
@@ -55,6 +59,46 @@ public interface TerrakubeClient {
 
     @RequestLine("GET /api/v1/organization/{organizationId}/workspace/{workspaceId}/variable?filter[variable]=category==env")
     Response<List<Variable>> getAllEnvironmentVariables(@Param("organizationId") String organizationId, @Param("workspaceId") String workspaceId);
+
+    /** The 2.34 API rejects explicit pagination on projects. */
+    @RequestLine("GET /api/v1/organization/{organizationId}/project")
+    Response<List<Project>> getProjects(@Param("organizationId") String organizationId);
+
+    /** Read one page in Terrakube 2.35, starting with page 1. */
+    @RequestLine("GET /api/v1/organization/{organizationId}/project?sort=id&page[number]={number}&page[size]={size}")
+    Response<List<Project>> getProjectPage(@Param("organizationId") String organizationId,
+            @Param("number") int number, @Param("size") int size);
+
+    @RequestLine("GET /api/v1/organization/{organizationId}/project/{projectId}")
+    Response<Project> getProjectById(@Param("organizationId") String organizationId, @Param("projectId") String projectId);
+
+    /** Read project defaults in Terrakube 2.35. The nested tag endpoint rejects pagination. */
+    @RequestLine("GET /api/v1/organization/{organizationId}/project/{projectId}/projectTag")
+    Response<List<ProjectTag>> getProjectTags(@Param("organizationId") String organizationId,
+            @Param("projectId") String projectId);
+
+    /** The nested reference endpoint rejects pagination. Older servers omit scope on workspace references. */
+    @RequestLine("GET /api/v1/organization/{organizationId}/collection/{collectionId}/reference")
+    Response<List<CollectionReference>> getCollectionReferences(@Param("organizationId") String organizationId,
+            @Param("collectionId") String collectionId);
+
+    @RequestLine("GET /api/v1/organization/{organizationId}/collection/{collectionId}/reference/{referenceId}")
+    Response<CollectionReference> getCollectionReferenceById(@Param("organizationId") String organizationId,
+            @Param("collectionId") String collectionId, @Param("referenceId") String referenceId);
+
+    @RequestLine("POST /api/v1/organization/{organizationId}/collection/{collectionId}/reference")
+    @Headers("Content-Type: application/vnd.api+json")
+    Response<CollectionReference> createCollectionReference(CollectionReferenceRequest request,
+            @Param("organizationId") String organizationId, @Param("collectionId") String collectionId);
+
+    @RequestLine("PATCH /api/v1/organization/{organizationId}/collection/{collectionId}/reference/{referenceId}")
+    @Headers("Content-Type: application/vnd.api+json")
+    void updateCollectionReference(CollectionReferenceRequest request, @Param("organizationId") String organizationId,
+            @Param("collectionId") String collectionId, @Param("referenceId") String referenceId);
+
+    @RequestLine("DELETE /api/v1/organization/{organizationId}/collection/{collectionId}/reference/{referenceId}")
+    void deleteCollectionReference(@Param("organizationId") String organizationId,
+            @Param("collectionId") String collectionId, @Param("referenceId") String referenceId);
 
     @RequestLine("GET /api/v1/organization/{organizationId}/workspace")
     Response<List<Workspace>> getAllWorkspaces(@Param("organizationId") String organizationId);
